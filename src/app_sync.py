@@ -43,7 +43,7 @@ def find_best_sync_offset(url, attempts, min_delay, max_delay, update_label):
         last_second = current_second
 
         if update_label:
-            update_label(f"동기화 중... {current_attempt + 1}/{attempts}")
+            update_label(f"동기화 중... {current_attempt + 1}/{attempts}", progress=(current_attempt + 1, attempts))
 
         print(f"[DEBUG] 다음 요청 딜레이: {delay}초")
         print("---------------------")

@@ -1,6 +1,7 @@
 import webbrowser
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 
 from constants import (
     SYNC_ATTEMPTS,
@@ -8,129 +9,341 @@ from constants import (
     MIN_DELAY,
     VALIDATION_ATTEMPTS,
     VALIDATION_THRESHOLD,
-    FONT_NAME
+    FONT_NAME,
+    MONO_FONT_NAME,
 )
 
+# ===== 색상 =====
+COLORS = {
+    "bg": "#f4f5f7",
+    "card": "#ffffff",
+    "border": "#e2e5e9",
+    "text": "#1f2328",
+    "muted": "#6b7280",
+    "accent": "#2563eb",
+    "accent_hover": "#1d4ed8",
+    "accent_soft": "#eaf0fe",
+    "accent_disabled": "#a9c0f5",
+    "chip": "#f2f4f7",
+    "chip_hover": "#e6e9ee",
+    # 타이머 패널 (어두운 배경)
+    "panel": "#111827",
+    "panel_sub": "#9ca3af",
+    "panel_text": "#f9fafb",
+    "panel_dim": "#4b5563",
+    "panel_trough": "#1f2937",
+    "ok": "#4ade80",
+    "err": "#f87171",
+    "warn": "#fbbf24",
+    # 밝은 배경 위 상태색
+    "ok_dark": "#15803d",
+    "err_dark": "#dc2626",
+}
+C = COLORS
+
+GITHUB_URL = "https://github.com/j30ngwoo"
+TIME_PLACEHOLDER = "00:00:00.000"
+DATE_PLACEHOLDER = "0000.00.00"
+
+
+def _font(size, weight="normal"):
+    return (FONT_NAME, size, weight)
+
+
+def _mono(size, weight="normal"):
+    return (MONO_FONT_NAME, size, weight)
+
+
 def initialize_main_window():
-    """메인 창을 생성하고 기본 설정을 적용하는 함수"""
+    """메인 창을 생성하고 스타일을 적용하는 함수"""
+    # Windows 고해상도(배율) 화면에서 글자가 흐릿하게 보이지 않도록 설정
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
     root = tk.Tk()
     root.title("Server Time Sync")
-
-    # 창 크기 변경 불가 설정
+    root.configure(bg=C["bg"])
     root.resizable(False, False)
 
-    # ttk 스타일 적용
-    style = ttk.Style()
-    style.configure("TButton", font=(FONT_NAME, 12), padding=10)
-    style.configure("TLabel", font=(FONT_NAME, 12))
-    style.configure("SelectedURL.TLabel", font=(FONT_NAME, 14, "bold"))
+    style = ttk.Style(root)
+    style.theme_use("clam")  # 색상 지정이 가능한 테마 (Windows/macOS 공통)
+
+    style.configure(".", font=_font(10), background=C["bg"], foreground=C["text"])
+    style.configure("TFrame", background=C["bg"])
+    style.configure("Card.TFrame", background=C["card"])
+
+    style.configure("TLabel", background=C["bg"], foreground=C["text"])
+    style.configure("Title.TLabel", font=_font(17, "bold"))
+    style.configure("Subtitle.TLabel", foreground=C["muted"])
+    style.configure("Card.TLabel", background=C["card"])
+    style.configure("CardMuted.TLabel", background=C["card"], foreground=C["muted"], font=_font(9))
+    style.configure("Section.TLabel", background=C["card"], foreground=C["muted"], font=_font(9, "bold"))
+    style.configure("URL.TLabel", background=C["card"], font=_font(12, "bold"))
+    style.configure("Result.TLabel", background=C["card"], font=_mono(15, "bold"))
+    style.configure("Footer.TLabel", foreground=C["muted"], font=_font(9))
+    style.configure("Link.TLabel", foreground=C["accent"], font=_font(9, "bold"))
+
+    # 서버 선택 칩
+    chip = dict(bordercolor=C["chip"], lightcolor=C["chip"], darkcolor=C["chip"])
+    style.configure("Chip.TButton", background=C["chip"], foreground=C["text"],
+                    font=_font(10, "bold"), padding=(6, 7), focusthickness=0, relief="flat", **chip)
+    style.map("Chip.TButton",
+              background=[("disabled", C["chip"]), ("active", C["chip_hover"])],
+              bordercolor=[("active", C["chip_hover"])],
+              lightcolor=[("active", C["chip_hover"])],
+              darkcolor=[("active", C["chip_hover"])],
+              foreground=[("disabled", C["muted"])])
+    style.configure("ChipSelected.TButton", background=C["accent_soft"], foreground=C["accent"],
+                    font=_font(10, "bold"), padding=(6, 7), focusthickness=0, relief="flat",
+                    bordercolor=C["accent_soft"], lightcolor=C["accent_soft"], darkcolor=C["accent_soft"])
+    style.map("ChipSelected.TButton", background=[("active", C["accent_soft"])])
+
+    # 주요 버튼
+    style.configure("Primary.TButton", background=C["accent"], foreground="#ffffff",
+                    font=_font(11, "bold"), padding=(12, 10), focusthickness=0, relief="flat",
+                    bordercolor=C["accent"], lightcolor=C["accent"], darkcolor=C["accent"])
+    style.map("Primary.TButton",
+              background=[("disabled", C["accent_disabled"]), ("active", C["accent_hover"])],
+              bordercolor=[("disabled", C["accent_disabled"]), ("active", C["accent_hover"])],
+              lightcolor=[("disabled", C["accent_disabled"]), ("active", C["accent_hover"])],
+              darkcolor=[("disabled", C["accent_disabled"]), ("active", C["accent_hover"])],
+              foreground=[("disabled", "#ffffff")])
+
+    # 보조 버튼
+    style.configure("Secondary.TButton", background=C["chip"], foreground=C["text"],
+                    font=_font(10, "bold"), padding=(12, 6), focusthickness=0, relief="flat", **chip)
+    style.map("Secondary.TButton",
+              background=[("disabled", C["chip"]), ("active", C["chip_hover"])],
+              bordercolor=[("active", C["chip_hover"])],
+              lightcolor=[("active", C["chip_hover"])],
+              darkcolor=[("active", C["chip_hover"])],
+              foreground=[("disabled", C["muted"])])
+
+    # 입력창
+    style.configure("TEntry", fieldbackground=C["card"], foreground=C["text"], padding=(6, 5),
+                    bordercolor=C["border"], lightcolor=C["border"], darkcolor=C["border"],
+                    insertcolor=C["text"])
+    style.map("TEntry",
+              bordercolor=[("focus", C["accent"])],
+              lightcolor=[("focus", C["accent"])],
+              fieldbackground=[("disabled", C["bg"])],
+              foreground=[("disabled", C["muted"])])
+
+    # 진행 막대
+    style.configure("Sync.Horizontal.TProgressbar", troughcolor=C["panel_trough"], background=C["ok"],
+                    bordercolor=C["panel"], lightcolor=C["ok"], darkcolor=C["ok"], thickness=4)
 
     return root
 
-def setup_label_and_entry(root, label_text, default_value, row, width=10):
-    """레이블과 엔트리를 설정하고 그리드에 배치하는 함수"""
-    frame = ttk.Frame(root)
-    frame.grid(row=row, column=0, columnspan=3, pady=10)
 
-    label = ttk.Label(frame, text=label_text)
-    label.grid(row=0, column=0, sticky="e")
+def _card(parent, title=None):
+    """테두리가 있는 흰색 카드를 만들어 (바깥 프레임, 안쪽 프레임)을 리턴"""
+    outer = tk.Frame(parent, bg=C["card"], highlightbackground=C["border"],
+                     highlightcolor=C["border"], highlightthickness=1, bd=0)
+    inner = ttk.Frame(outer, style="Card.TFrame", padding=(16, 12, 16, 14))
+    inner.pack(fill="both", expand=True)
+    if title:
+        ttk.Label(inner, text=title, style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+    return outer, inner
 
-    entry = ttk.Entry(frame, width=width)
-    entry.insert(0, default_value)
-    entry.grid(row=0, column=1, sticky="w")
 
-    frame.grid_columnconfigure(0, weight=1)
-    frame.grid_columnconfigure(2, weight=1)
+def _build_header(parent):
+    header = ttk.Frame(parent)
+    header.pack(fill="x", pady=(0, 14))
+    ttk.Label(header, text="Server Time Sync", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(header, text="서버와의 오차를 측정하여, 서버에 요청이 도달하는 시간을 표시해주는 타이머",
+              style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
 
-    return entry
 
-def setup_server_url_label(root):
-    """서버 URL을 표시할 레이블을 설정하는 함수"""
-    url_label = ttk.Label(root, text="서버 URL을 선택하세요", style="SelectedURL.TLabel", anchor="center")
-    url_label.grid(row=0, column=0, columnspan=4, pady=10)
-    return url_label
+def _build_server_card(parent, servers, on_select_server, on_apply_url):
+    outer, card = _card(parent, "서버 URL")
+    outer.pack(fill="x")
 
-def setup_server_buttons(root, servers, select_server):
-    """서버 선택 버튼을 생성하고 그리드에 배치하는 함수"""
-    row = 1
-    col = 0
-    for name, url in sorted(servers.items()):
-        button = ttk.Button(root, text=name, command=lambda u=url: select_server(u), width=15)
-        button.grid(row=row, column=col, pady=5)
-        col += 1
-        if col > 2:
-            col = 0
-            row += 1
+    url_label = ttk.Label(card, text="서버 URL을 선택하세요", style="URL.TLabel",
+                          foreground=C["muted"])
+    url_label.pack(anchor="w", pady=(0, 10))
 
-def setup_url_entry(root, select_server):
-    """URL 직접 입력 필드와 버튼을 설정하는 함수"""
-    set_url_button = ttk.Button(root, text="URL 직접 입력 ▶", command=lambda: select_server(url_entry.get()), width=15)
-    set_url_button.grid(row=4, column=0, pady=10)
+    grid = ttk.Frame(card, style="Card.TFrame")
+    grid.pack(fill="x")
+    chips = {}
+    cols = 3
+    for i, (name, url) in enumerate(sorted(servers.items())):
+        btn = ttk.Button(grid, text=name, style="Chip.TButton", cursor="hand2",
+                         command=lambda u=url: on_select_server(u))
+        btn.grid(row=i // cols, column=i % cols, sticky="ew",
+                 padx=(0 if i % cols == 0 else 6, 0), pady=(0, 6))
+        chips[url] = btn
+    for c in range(cols):
+        grid.grid_columnconfigure(c, weight=1, uniform="chip")
 
-    url_entry = ttk.Entry(root, width=43)
-    url_entry.grid(row=4, column=1, columnspan=2, pady=10)
+    entry_row = ttk.Frame(card, style="Card.TFrame")
+    entry_row.pack(fill="x", pady=(4, 0))
+    url_entry = ttk.Entry(entry_row, font=_font(10))
+    url_entry.pack(side="left", fill="x", expand=True)
+    url_entry.bind("<Return>", lambda e: on_apply_url())
+    apply_button = ttk.Button(entry_row, text="URL 직접 입력", style="Secondary.TButton",
+                              cursor="hand2", command=on_apply_url)
+    apply_button.pack(side="left", padx=(6, 0))
 
-    return url_entry
+    return url_label, chips, url_entry, apply_button
 
-def setup_requests_frame(root):
-    """동기화당 요청 횟수 입력 필드를 설정하는 함수"""
-    return setup_label_and_entry(root, "동기화당 요청 횟수:", SYNC_ATTEMPTS, row=5)
 
-def setup_delay_frames(root):
-    """최소 및 최대 딜레이 입력 필드를 설정하는 함수"""
-    min_delay_entry = setup_label_and_entry(root, "요청 간 최소 딜레이(s):", MIN_DELAY, row=6)
-    max_delay_entry = setup_label_and_entry(root, "요청 간 최대 딜레이(s):", MAX_DELAY, row=7)
-    return min_delay_entry, max_delay_entry
+def _build_settings_card(parent):
+    outer, card = _card(parent)
+    outer.pack(fill="x", pady=(10, 0))
 
-def setup_validation_controls(root):
-    """검증 횟수 및 검증 기준 시간 입력 필드를 설정하는 함수"""
-    validation_attempts_entry = setup_label_and_entry(root, "검증 횟수:", VALIDATION_ATTEMPTS, row=8)
-    threshold_entry = setup_label_and_entry(root, "검증할 최대 오차(s):", VALIDATION_THRESHOLD, row=9)
-    return threshold_entry, validation_attempts_entry
+    header = ttk.Frame(card, style="Card.TFrame", cursor="hand2")
+    header.pack(fill="x")
+    title = ttk.Label(header, text="설정값", style="Section.TLabel", cursor="hand2")
+    title.pack(side="left")
+    arrow = ttk.Label(header, text="펼치기 ▾", style="CardMuted.TLabel", cursor="hand2")
+    arrow.pack(side="right")
 
-def setup_sync_controls(root, start_sync):
-    """동기화 시작 버튼을 설정하는 함수"""
-    start_button = ttk.Button(root, text="서버 시간 동기화 시작", command=start_sync, width=25)
-    start_button.grid(row=10, column=0, columnspan=4, pady=10)
-    return start_button
+    body = ttk.Frame(card, style="Card.TFrame")
+    fields = [
+        ("동기화당 요청 횟수", SYNC_ATTEMPTS, "회"),
+        ("요청 간 최소 딜레이", MIN_DELAY, "초"),
+        ("요청 간 최대 딜레이", MAX_DELAY, "초"),
+        ("검증 횟수", VALIDATION_ATTEMPTS, "회"),
+        ("검증할 최대 오차", VALIDATION_THRESHOLD, "초"),
+    ]
+    entries = []
+    for r, (label, default, unit) in enumerate(fields):
+        ttk.Label(body, text=label, style="Card.TLabel").grid(row=r, column=0, sticky="w", pady=3)
+        e = ttk.Entry(body, width=9, justify="right", font=_mono(10))
+        e.insert(0, default)
+        e.grid(row=r, column=1, sticky="e", pady=3)
+        ttk.Label(body, text=unit, style="CardMuted.TLabel", width=2).grid(row=r, column=2, sticky="w", padx=(6, 0))
+        entries.append(e)
+    body.grid_columnconfigure(0, weight=1)
+    ttk.Label(body, text="수정하지 않으셔도 됩니다.", style="CardMuted.TLabel").grid(
+        row=len(fields), column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-def setup_time_label(root):
-    """타이머 레이블을 설정하는 함수"""
-    time_label = ttk.Label(root, text="", font=(FONT_NAME, 24))
-    time_label.grid(row=11, column=0, columnspan=4, pady=10)
-    return time_label
+    state = {"open": False}
 
-def setup_server_time_test_button(root, test_function):
-    """서버 시간 테스트 버튼을 생성하고 그리드에 배치하는 함수"""
-    test_button = ttk.Button(root, text="현재 서버 시간 ▶", command=test_function, width=15)
-    test_button.grid(row=12, column=0, pady=10)
-    return test_button
+    def toggle(_event=None):
+        state["open"] = not state["open"]
+        if state["open"]:
+            body.pack(fill="x", pady=(10, 0))
+            arrow.config(text="접기 ▴")
+        else:
+            body.pack_forget()
+            arrow.config(text="펼치기 ▾")
 
-def setup_test_result_label(root):
-    """서버 시간 테스트 결과를 표시하는 레이블 생성 함수"""
-    test_result_label = ttk.Label(root, text="", font=(FONT_NAME, 24))
-    test_result_label.grid(row=12, column=1, columnspan=3, pady=10)
-    return test_result_label
+    for w in (header, title, arrow):
+        w.bind("<Button-1>", toggle)
 
-def open_link(event):
-    webbrowser.open_new("https://github.com/j30ngwoo")
+    return entries
 
-def on_enter(event):
-    event.widget.config(foreground="light green")
 
-def on_leave(event):
-    event.widget.config(foreground="#4682B4")
+def _build_timer_panel(parent):
+    panel = tk.Frame(parent, bg=C["panel"], bd=0)
+    panel.pack(fill="x", pady=(12, 0))
+    inner = tk.Frame(panel, bg=C["panel"])
+    inner.pack(fill="x", padx=18, pady=(14, 16))
 
-def setup_footer(root):
-    """하단에 클릭 가능한 푸터 레이블을 설정하는 함수"""
-    footer_label = ttk.Label(root, text="by J30ngwoo", font=(FONT_NAME, 10, "bold"), anchor="e", foreground="#4682B4", cursor="hand2")
-    footer_label.grid(row=13, column=2, sticky="e")
+    status_label = tk.Label(inner, text="동기화 타이머", bg=C["panel"], fg=C["panel_sub"],
+                            font=_font(10, "bold"), anchor="w")
+    status_label.pack(fill="x")
 
-    # 레이블 클릭 시 링크 열기
-    footer_label.bind("<Button-1>", open_link)
+    date_label = tk.Label(inner, text=DATE_PLACEHOLDER, bg=C["panel"], fg=C["panel_dim"],
+                          font=_mono(11), anchor="center")
+    date_label.pack(fill="x", pady=(10, 0))
 
-    # 마우스 이벤트 바인딩
-    footer_label.bind("<Enter>", on_enter)  # 마우스를 올리면 색 변경
-    footer_label.bind("<Leave>", on_leave)  # 마우스를 내리면 원래 색으로
+    time_label = tk.Label(inner, text=TIME_PLACEHOLDER, bg=C["panel"], fg=C["panel_dim"],
+                          font=_mono(34, "bold"), anchor="center")
+    time_label.pack(fill="x")
 
-    return footer_label
+    progress = ttk.Progressbar(inner, style="Sync.Horizontal.TProgressbar", mode="determinate",
+                               maximum=1, value=0)
+    progress.pack(fill="x", pady=(10, 0))
+
+    return status_label, date_label, time_label, progress
+
+
+def _build_test_card(parent, on_test):
+    outer, card = _card(parent, "현재 서버 시간 테스트")
+    outer.pack(fill="x", pady=(12, 0))
+
+    row = ttk.Frame(card, style="Card.TFrame")
+    row.pack(fill="x")
+    test_button = ttk.Button(row, text="현재 서버 시간 ▶", style="Secondary.TButton",
+                             cursor="hand2", command=on_test)
+    test_button.pack(side="left")
+    test_result_label = ttk.Label(row, text="--:--:--.XXX", style="Result.TLabel", foreground=C["muted"])
+    test_result_label.pack(side="right")
+
+    ttk.Label(card, text="클릭 시마다 서버로 요청이 전송되므로, 너무 많이 누르지 마세요.",
+              style="CardMuted.TLabel").pack(anchor="w", pady=(8, 0))
+    return test_button, test_result_label
+
+
+def _build_footer(parent):
+    footer = ttk.Frame(parent)
+    footer.pack(fill="x", pady=(12, 0))
+    link = ttk.Label(footer, text="by J30ngwoo", style="Link.TLabel", cursor="hand2")
+    link.pack(side="right")
+    link.bind("<Button-1>", lambda e: webbrowser.open_new(GITHUB_URL))
+    link.bind("<Enter>", lambda e: link.config(foreground=C["accent_hover"], font=_font(9, "bold underline")))
+    link.bind("<Leave>", lambda e: link.config(foreground=C["accent"], font=_font(9, "bold")))
+
+
+def build_ui(root, servers, on_select_server, on_apply_url, on_start_sync, on_test):
+    """전체 화면을 구성하고 위젯들을 담은 객체를 리턴"""
+    container = ttk.Frame(root, padding=(20, 18, 20, 14))
+    container.pack(fill="both", expand=True)
+
+    _build_header(container)
+    url_label, chips, url_entry, apply_button = _build_server_card(
+        container, servers, on_select_server, on_apply_url)
+    (requests_entry, min_delay_entry, max_delay_entry,
+     validation_attempts_entry, threshold_entry) = _build_settings_card(container)
+
+    start_button = ttk.Button(container, text="서버 시간 동기화 시작", style="Primary.TButton",
+                              cursor="hand2", command=on_start_sync)
+    start_button.pack(fill="x", pady=(12, 0))
+
+    status_label, date_label, time_label, progress = _build_timer_panel(container)
+    extra_slot = ttk.Frame(container)  # 추가 카드를 붙일 빈 자리
+    extra_slot.pack(fill="x")
+    test_button, test_result_label = _build_test_card(container, on_test)
+    _build_footer(container)
+
+    ui = SimpleNamespace(
+        url_label=url_label,
+        chips=chips,
+        url_entry=url_entry,
+        apply_button=apply_button,
+        requests_entry=requests_entry,
+        min_delay_entry=min_delay_entry,
+        max_delay_entry=max_delay_entry,
+        validation_attempts_entry=validation_attempts_entry,
+        threshold_entry=threshold_entry,
+        start_button=start_button,
+        status_label=status_label,
+        date_label=date_label,
+        time_label=time_label,
+        progress=progress,
+        test_button=test_button,
+        test_result_label=test_result_label,
+        extra_slot=extra_slot,
+    )
+
+    def highlight_chip(selected_url):
+        for url, btn in chips.items():
+            btn.config(style="ChipSelected.TButton" if url == selected_url else "Chip.TButton")
+
+    def set_controls_enabled(enabled):
+        state = ["!disabled"] if enabled else ["disabled"]
+        widgets = [*chips.values(), url_entry, apply_button, start_button, test_button,
+                   requests_entry, min_delay_entry, max_delay_entry,
+                   validation_attempts_entry, threshold_entry]
+        for w in widgets:
+            w.state(state)
+
+    ui.highlight_chip = highlight_chip
+    ui.set_controls_enabled = set_controls_enabled
+    return ui

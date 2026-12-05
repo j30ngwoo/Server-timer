@@ -1,47 +1,46 @@
-import tkinter as tk
-from tkinter import font
-import time
-import requests
-import threading
-import urllib3
+import queue
 import re
+import threading
+import time
+from tkinter import font
+from urllib.parse import urlparse
+
+import requests
+import urllib3
+
 from constants import servers, FONT_NAME
 from app_sync import synchronize_and_verify, get_server_time
-from urllib.parse import urlparse
-from ui import (
-    initialize_main_window, 
-    setup_server_url_label, 
-    setup_server_buttons, 
-    setup_url_entry, 
-    setup_sync_controls,
-    setup_requests_frame,
-    setup_delay_frames,
-    setup_validation_controls,
-    setup_time_label,
-    setup_server_time_test_button,
-    setup_test_result_label, 
-    setup_footer
-)
+from ui import initialize_main_window, build_ui, COLORS, TIME_PLACEHOLDER, DATE_PLACEHOLDER
+try:
+    import local_ext  # 선택 확장 (없으면 무시)
+except ImportError:
+    local_ext = None
 
 
 # SSL 경고 무시
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-selected_url = None
+# app_sync 에서 넘어오는 색 이름 -> 타이머 패널 색
+STATUS_COLORS = {
+    "black": COLORS["panel_sub"],
+    "green": COLORS["ok"],
+    "red": COLORS["err"],
+    "orange": COLORS["warn"],
+}
+
+URL_PATTERN = re.compile(
+    r'^(https?:\/\/)?'  # http:// 또는 https://
+    r'([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,6}'  # 도메인 이름
+    r'(\/.*)?$'  # 경로 (선택 사항)
+)
+
 
 def is_valid_url(url, timeout=3):
     """URL 유효성 검사"""
-
-    if not url or url is None:
+    if not url:
         return False
-    
-    url_pattern = re.compile(
-        r'^(https?:\/\/)?'  # http:// 또는 https://
-        r'([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,6}'  # 도메인 이름
-        r'(\/.*)?$'  # 경로 (선택 사항)
-    )
 
-    if not url_pattern.match(url):
+    if not URL_PATTERN.match(url):
         print(f"[DEBUG] 잘못된 URL 형식: {url}")
         return False
 
@@ -49,9 +48,6 @@ def is_valid_url(url, timeout=3):
         result = requests.head(url, allow_redirects=True, timeout=timeout, verify=False)
         print(f"[DEBUG] Status code: {result.status_code}")
         return True
-    except requests.exceptions.SSLError as ssl_err:
-        print(f"[DEBUG] SSL 오류 발생: {ssl_err}")
-        return False
     except requests.exceptions.RequestException as e:
         print(f"[DEBUG] URL validation error: {e}")
         return False
@@ -60,44 +56,95 @@ def is_valid_url(url, timeout=3):
         return False
 
 
-def shorten_url_by_pixel(url, max_pixels=350):
-    """URL을 지정된 픽셀 길이에 맞춰 뒷부분을 없애고 축약"""
-    label_font = font.Font(family=FONT_NAME, size=12)
-    ellipsis_width = label_font.measure("...")
-    if label_font.measure(url) <= max_pixels:
-        return url
-    while label_font.measure(url) + ellipsis_width > max_pixels:
-        url = url[:-1]
-    return url + "..."
+def normalize_url(url):
+    url = url.strip()
+    if url and not url.startswith(('http://', 'https://')):
+        url = 'https://' + url
+    return url
 
-def set_selected_server(server_url=None, max_len=30):
-    """선택된 서버의 URL을 설정"""
-    global selected_url
-    selected_url = server_url if server_url else url_entry.get()
-    if not selected_url.startswith(('http://', 'https://')):
-        selected_url = 'https://' + selected_url
-    shortened_url = shorten_url_by_pixel(selected_url)
-    url_label.config(text=shortened_url, foreground="black")
 
-def initiate_sync_process():
-    """입력값을 검증하고 동기화 스레드를 시작"""
-    global selected_url, time_offset, attempts, min_delay, max_delay, update_time_label_id, threshold, validation_attempts
-    
-    # 버튼 비활성화
-    start_button.config(state=tk.DISABLED)
+class ServerTimerApp:
+    def __init__(self):
+        self.root = initialize_main_window()
+        self.time_offset = None
+        self.ui = build_ui(
+            self.root,
+            servers,
+            on_select_server=self.select_server,
+            on_apply_url=self.apply_custom_url,
+            on_start_sync=self.start_sync,
+            on_test=self.server_time_test,
+        )
+        self.selected_url = None
+        self.tick_id = None
+        self.syncing = False
+        self.ext = local_ext.attach(self) if local_ext else None
 
-    # TODO: 작동 중 모든 버튼 비활성화 하기
+        # 작업 스레드 -> 메인 스레드로 UI 갱신을 넘기는 큐
+        self.ui_queue = queue.Queue()
+        self.root.after(20, self._drain_queue)
 
-    # 입력값 검증
-    try:
-        attempts = int(requests_entry.get())
-        min_delay = float(min_delay_entry.get())
-        max_delay = float(max_delay_entry.get())
-        threshold = float(threshold_entry.get())
-        validation_attempts = int(validation_attempts_entry.get())
+    # ---------- 스레드 안전 UI 갱신 ----------
+    def post(self, fn, *args, **kwargs):
+        self.ui_queue.put((fn, args, kwargs))
 
-        if not is_valid_url(selected_url):
-            raise ValueError("유효하지 않은 URL.")
+    def _drain_queue(self):
+        try:
+            while True:
+                fn, args, kwargs = self.ui_queue.get_nowait()
+                fn(*args, **kwargs)
+        except queue.Empty:
+            pass
+        self.root.after(20, self._drain_queue)
+
+    def set_status(self, text, color="black", progress=None):
+        self.ui.status_label.config(text=text, fg=STATUS_COLORS.get(color, color))
+        if progress is not None:
+            done, total = progress
+            self.ui.progress.config(maximum=max(total, 1), value=done)
+
+    def report_from_worker(self, text, color="black", progress=None):
+        """app_sync 가 작업 스레드에서 호출하는 콜백"""
+        self.post(self.set_status, text, color, progress)
+
+    # ---------- 서버 선택 ----------
+    def shorten_url_by_pixel(self, url, max_pixels=400):
+        """URL을 지정된 픽셀 길이에 맞춰 뒷부분을 없애고 축약"""
+        label_font = font.Font(family=FONT_NAME, size=12, weight="bold")
+        if label_font.measure(url) <= max_pixels:
+            return url
+        ellipsis_width = label_font.measure("…")
+        while url and label_font.measure(url) + ellipsis_width > max_pixels:
+            url = url[:-1]
+        return url + "…"
+
+    def select_server(self, server_url):
+        self.selected_url = normalize_url(server_url)
+        self.ui.url_label.config(text=self.shorten_url_by_pixel(self.selected_url),
+                                 foreground=COLORS["text"])
+        self.ui.highlight_chip(self.selected_url)
+
+    def apply_custom_url(self):
+        url = self.ui.url_entry.get().strip()
+        if self.ext and self.ext.handle_command(url):
+            return
+        if not url:
+            self.ui.url_label.config(text="서버 URL을 선택하세요", foreground=COLORS["err_dark"])
+            return
+        self.select_server(url)
+
+    # ---------- 동기화 ----------
+    def read_settings(self):
+        ui = self.ui
+        try:
+            attempts = int(ui.requests_entry.get())
+            min_delay = float(ui.min_delay_entry.get())
+            max_delay = float(ui.max_delay_entry.get())
+            validation_attempts = int(ui.validation_attempts_entry.get())
+            threshold = float(ui.threshold_entry.get())
+        except ValueError:
+            raise ValueError("설정값은 숫자여야 함.")
+
         if attempts <= 1:
             raise ValueError("요청 횟수는 1보다 커야 함.")
         if min_delay > max_delay:
@@ -106,114 +153,121 @@ def initiate_sync_process():
             raise ValueError("검증 횟수는 0보다 커야 함.")
         if not (0 < threshold < 1):
             raise ValueError("검증할 최대 오차는 0 초과 1 미만이어야 함.")
-        
-        # 만약 도메인만 사용이 가능하다면, Full URL 대신 도메인만 사용
-        parsed_url = urlparse(selected_url)
-        domain = f'{parsed_url.scheme}://{parsed_url.netloc}'
-        if is_valid_url(domain):
-            selected_url = domain
-            print(f"[DEBUG] 전체 URL 대신 도메인만 사용 가능: {domain}")
+        return attempts, min_delay, max_delay, threshold, validation_attempts
 
-    except ValueError as e:
-        url_label.config(text=str(e), foreground="red")
-        print(f"[DEBUG] initiate_sync_process: {e}")
-        start_button.config(state=tk.NORMAL)
-        return  # 입력값이 유효하지 않으면 동기화 시작 중단
-    except Exception as e:
-        url_label.config(text=f"예상치 못한 오류 발생", foreground="red")
-        print(f"[DEBUG] 예상치 못한 오류 발생: {e}")
-        start_button.config(state=tk.NORMAL)
-        return
-
-    # 기존 타이머 업데이트 중지
-    if update_time_label_id is not None:
-        root.after_cancel(update_time_label_id)
-        update_time_label_id = None
-
-    # 현재 시도 횟수 표시
-    time_label.config(text=f"동기화 중... 0/{attempts}")
-    
-    # 동기화 시도 실행
-    threading.Thread(target=perform_sync_operations).start()
-
-def perform_sync_operations():
-    """서버와 동기화를 수행하고 시간 정보를 갱신"""
-    global time_offset
-
-    # 서버 동기화 및 시도 업데이트
-    time_offset = None
-    time_offset = synchronize_and_verify(
-        selected_url, 
-        attempts, 
-        min_delay, 
-        max_delay,
-        threshold, 
-        validation_attempts,
-        update_label=set_time_label_text
-    )
-
-    if time_offset is not None:
-        # 타이머 업데이트 시작
-        refresh_time_display()
-
-    # 동기화 버튼 다시 활성화
-    start_button.config(state=tk.NORMAL)
-
-def set_time_label_text(text, color="black"):
-    """시간 레이블의 텍스트를 업데이트"""
-    if time_label.winfo_exists():
-        time_label.config(text=text, foreground=color)
-        root.update()
-
-def refresh_time_display():
-    """현재 시간을 실시간으로 표시"""
-    global update_time_label_id
-    if time_label.winfo_exists():  # time_label이 유효한지 확인
-        current_time = time.time() + time_offset
-        formatted_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(current_time)) + \
-                         ".%03d" % (int((current_time % 1) * 1000))
-        time_label.config(text=formatted_time, foreground="green")
-        
-        # 다음 업데이트 예약
-        update_time_label_id = root.after(1, refresh_time_display)
-    else:
-        update_time_label_id = None
-
-def server_time_test():
-    """테스트 버튼 클릭 시 호출되는 함수: 서버 시간의 초 부분을 테스트 결과 레이블에 표시"""
-    def fetch_time():
-        url = selected_url if selected_url else url_entry.get()
-        if not url:
-            root.after(0, lambda: test_result_label.config(text="URL을 선택하세요", foreground="red"))
+    def start_sync(self):
+        if self.syncing:
             return
-        if not url.startswith("http"):
-            url = "https://" + url
+
+        # 입력창에 URL만 넣고 적용을 누르지 않은 경우도 처리
+        if not self.selected_url and self.ui.url_entry.get().strip():
+            self.apply_custom_url()
+        if not self.selected_url:
+            self.set_status("서버 URL을 선택하세요", "red")
+            return
+
         try:
-            server_time = get_server_time(url)
-            root.after(0, lambda: test_result_label.config(text=f"{time.strftime('%H:%M:%S', time.localtime(server_time))}.XXX", foreground="black"))
+            settings = self.read_settings()
+        except ValueError as e:
+            self.set_status(str(e), "red")
+            return
+
+        self.stop_ticking()
+        self.syncing = True
+        self.ui.set_controls_enabled(False)
+        if self.ext:
+            self.ext.on_sync_start()
+        self.ui.progress.config(maximum=1, value=0)
+        self.set_status(f"동기화 중... 0/{settings[0]}")
+
+        threading.Thread(target=self._sync_worker, args=(self.selected_url, settings), daemon=True).start()
+
+    def _sync_worker(self, url, settings):
+        attempts, min_delay, max_delay, threshold, validation_attempts = settings
+        offset, error = None, None
+        try:
+            if not is_valid_url(url):
+                error = "유효하지 않은 URL."
+                return
+
+            # 만약 도메인만 사용이 가능하다면, Full URL 대신 도메인만 사용
+            parsed = urlparse(url)
+            domain = f'{parsed.scheme}://{parsed.netloc}'
+            if domain != url.rstrip('/') and is_valid_url(domain):
+                print(f"[DEBUG] 전체 URL 대신 도메인만 사용 가능: {domain}")
+                url = domain
+
+            offset = synchronize_and_verify(
+                url, attempts, min_delay, max_delay, threshold, validation_attempts,
+                update_label=self.report_from_worker,
+            )
         except Exception as e:
-            root.after(0, lambda: test_result_label.config(text=f"오류: {str(e)}", foreground="red"))
-    threading.Thread(target=fetch_time).start()
+            print(f"[DEBUG] 동기화 중 오류: {e}")
+            error = "예상치 못한 오류 발생"
+        finally:
+            self.post(self._sync_finished, offset, error)
 
-# 초기 설정
-selected_url = None
-update_time_label_id = None
+    def _sync_finished(self, offset, error):
+        self.syncing = False
+        self.ui.set_controls_enabled(True)
+        if self.ext:
+            self.ext.on_sync_end()
 
-# 메인 GUI 설정
-root = initialize_main_window()
-url_label = setup_server_url_label(root)
+        if error:
+            self.set_status(error, "red")
+            return
+        if offset is None:
+            return  # 실패 메시지는 app_sync 가 이미 표시함
 
-setup_server_buttons(root, servers, set_selected_server)
-url_entry = setup_url_entry(root, set_selected_server)
-requests_entry = setup_requests_frame(root)
-min_delay_entry, max_delay_entry = setup_delay_frames(root)
-threshold_entry, validation_attempts_entry = setup_validation_controls(root)
-start_button = setup_sync_controls(root, initiate_sync_process)
-time_label = setup_time_label(root)
-test_button = setup_server_time_test_button(root, server_time_test)
-test_result_label = setup_test_result_label(root)
-footer_label = setup_footer(root)
+        self.time_offset = offset
+        self.ui.progress.config(maximum=1, value=1)
+        self.set_status(f"동기화 완료 (오차 {offset:+.3f}s)", "green")
+        self.ui.time_label.config(fg=COLORS["ok"])
+        self.ui.date_label.config(fg=COLORS["panel_sub"])
+        self.tick()
 
-# GUI 루프 시작
-root.mainloop()
+    # ---------- 타이머 표시 ----------
+    def tick(self):
+        now = time.time() + self.time_offset
+        lt = time.localtime(now)
+        ms = int((now % 1) * 1000)
+        self.ui.date_label.config(text=time.strftime("%Y.%m.%d", lt))
+        self.ui.time_label.config(text=time.strftime("%H:%M:%S", lt) + f".{ms:03d}")
+        self.tick_id = self.root.after(4, self.tick)
 
+    def stop_ticking(self):
+        if self.tick_id is not None:
+            self.root.after_cancel(self.tick_id)
+            self.tick_id = None
+        self.ui.time_label.config(text=TIME_PLACEHOLDER, fg=COLORS["panel_dim"])
+        self.ui.date_label.config(text=DATE_PLACEHOLDER, fg=COLORS["panel_dim"])
+
+    # ---------- 서버 시간 테스트 ----------
+    def server_time_test(self):
+        url = self.selected_url or normalize_url(self.ui.url_entry.get())
+        label = self.ui.test_result_label
+        if not url:
+            label.config(text="URL을 선택하세요", foreground=COLORS["err_dark"])
+            return
+
+        # 연타로 요청이 몰리지 않도록 잠깐 비활성화
+        self.ui.test_button.state(["disabled"])
+        self.root.after(800, lambda: self.syncing or self.ui.test_button.state(["!disabled"]))
+
+        def fetch():
+            try:
+                server_time = get_server_time(url)
+                text = time.strftime('%H:%M:%S', time.localtime(server_time)) + ".XXX"
+                self.post(label.config, text=text, foreground=COLORS["text"])
+            except Exception as e:
+                print(f"[DEBUG] 서버 시간 테스트 오류: {e}")
+                self.post(label.config, text="오류 발생", foreground=COLORS["err_dark"])
+
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    ServerTimerApp().run()
