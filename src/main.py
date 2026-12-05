@@ -11,10 +11,7 @@ import urllib3
 from constants import servers, FONT_NAME
 from app_sync import synchronize_and_verify, get_server_time
 from ui import initialize_main_window, build_ui, COLORS, TIME_PLACEHOLDER, DATE_PLACEHOLDER
-try:
-    import local_ext  # 선택 확장 (없으면 무시)
-except ImportError:
-    local_ext = None
+import auto_click_unlock
 
 
 # SSL 경고 무시
@@ -78,11 +75,13 @@ class ServerTimerApp:
         self.selected_url = None
         self.tick_id = None
         self.syncing = False
-        self.ext = local_ext.attach(self) if local_ext else None
+        # 서버 시간 테스트용 연결 (매번 새로 연결하지 않도록 재사용)
+        self.test_session = requests.Session()
+        self.ext = auto_click_unlock.attach(self)  # URL 입력창에 코드를 넣으면 자동 클릭이 열림
 
         # 작업 스레드 -> 메인 스레드로 UI 갱신을 넘기는 큐
         self.ui_queue = queue.Queue()
-        self.root.after(20, self._drain_queue)
+        self.root.after(10, self._drain_queue)
 
     # ---------- 스레드 안전 UI 갱신 ----------
     def post(self, fn, *args, **kwargs):
@@ -95,7 +94,7 @@ class ServerTimerApp:
                 fn(*args, **kwargs)
         except queue.Empty:
             pass
-        self.root.after(20, self._drain_queue)
+        self.root.after(10, self._drain_queue)
 
     def set_status(self, text, color="black", progress=None):
         self.ui.status_label.config(text=text, fg=STATUS_COLORS.get(color, color))
@@ -123,6 +122,16 @@ class ServerTimerApp:
         self.ui.url_label.config(text=self.shorten_url_by_pixel(self.selected_url),
                                  foreground=COLORS["text"])
         self.ui.highlight_chip(self.selected_url)
+        self.warm_up_connection(self.selected_url)
+
+    def warm_up_connection(self, url):
+        """서버 시간 테스트 버튼이 바로 응답하도록 미리 연결해 둠"""
+        def run():
+            try:
+                self.test_session.head(url, allow_redirects=True, timeout=5, verify=False)
+            except Exception as e:
+                print(f"[DEBUG] 미리 연결 실패: {e}")
+        threading.Thread(target=run, daemon=True).start()
 
     def apply_custom_url(self):
         url = self.ui.url_entry.get().strip()
@@ -256,7 +265,7 @@ class ServerTimerApp:
 
         def fetch():
             try:
-                server_time = get_server_time(url)
+                server_time = get_server_time(url, self.test_session)
                 text = time.strftime('%H:%M:%S', time.localtime(server_time)) + ".XXX"
                 self.post(label.config, text=text, foreground=COLORS["text"])
             except Exception as e:

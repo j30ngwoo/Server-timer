@@ -42,6 +42,9 @@ jobs:
             --hidden-import app_sync `
             --hidden-import ui `
             --hidden-import constants `
+            --hidden-import clicker `
+            --hidden-import auto_click_ui `
+            --hidden-import auto_click_unlock `
             --name "${{ github.event.repository.name }}" `
             --distpath ../out --workpath ../build --specpath ../build --clean
 
@@ -86,6 +89,9 @@ jobs:
             --hidden-import app_sync \
             --hidden-import ui \
             --hidden-import constants \
+            --hidden-import clicker \
+            --hidden-import auto_click_ui \
+            --hidden-import auto_click_unlock \
             --name "${{ github.event.repository.name }}" \
             --distpath ../out --workpath ../build --specpath ../build --clean
 

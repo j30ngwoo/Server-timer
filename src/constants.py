@@ -1,7 +1,7 @@
 import platform
 
 # 동기화 시도 횟수
-SYNC_ATTEMPTS = 25
+SYNC_ATTEMPTS = 20
 
 # 최소/최대 딜레이 값 (초)
 MIN_DELAY = 0.001
