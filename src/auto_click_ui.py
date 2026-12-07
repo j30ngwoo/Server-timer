@@ -23,7 +23,7 @@ def _configure_styles(root):
                     arrowcolor=C["muted"], background=C["chip"], padding=(4, 3))
     style.map("Card.TSpinbox", bordercolor=[("focus", C["accent"])], lightcolor=[("focus", C["accent"])])
     style.configure("SmallChip.TButton", background=C["chip"], foreground=C["text"],
-                    font=(FONT_NAME, 9, "bold"), padding=(8, 4), focusthickness=0, relief="flat",
+                    font=(FONT_NAME, 9, "bold"), padding=(6, 3), focusthickness=0, relief="flat",
                     bordercolor=C["chip"], lightcolor=C["chip"], darkcolor=C["chip"])
     style.map("SmallChip.TButton",
               background=[("disabled", C["chip"]), ("active", C["chip_hover"])],
@@ -76,10 +76,10 @@ class AutoClickPanel:
         body.grid_columnconfigure(1, weight=1)
 
         # 1) 목표 시각
-        row_label("목표 시각", 0)
+        row_label("시각", 0)
         trow = ttk.Frame(body, style="Card.TFrame")
         trow.grid(row=0, column=1, sticky="ew", padx=(12, 0))
-        self.time_entry = ttk.Entry(trow, textvariable=self.time_var, width=10, justify="center",
+        self.time_entry = ttk.Entry(trow, textvariable=self.time_var, width=9, justify="center",
                                     font=(MONO_FONT_NAME, 11, "bold"))
         self.time_entry.pack(side="left")
         self.quick_btns = []
@@ -87,22 +87,23 @@ class AutoClickPanel:
                           ("다음 정시", lambda: self.time_var.set(self._fmt(self._next_hour()))),
                           ("다음 분", lambda: self.time_var.set(self._fmt(self._next_minute())))):
             b = ttk.Button(trow, text=text, style="SmallChip.TButton", cursor="hand2", command=cmd)
-            b.pack(side="right", padx=(4, 0))
+            b.pack(side="right", padx=(3, 0))
             self.quick_btns.append(b)
 
         # 2) 클릭 위치
-        row_label("클릭 위치", 1)
+        row_label("위치", 1)
         prow = ttk.Frame(body, style="Card.TFrame")
         prow.grid(row=1, column=1, sticky="ew", padx=(12, 0))
-        ttk.Radiobutton(prow, text="그 순간 마우스 위치", value="current", variable=self.mode_var,
+        ttk.Radiobutton(prow, text="현재 마우스", value="current", variable=self.mode_var,
                         style="Card.TRadiobutton").pack(side="left")
         ttk.Radiobutton(prow, text="지정 좌표", value="fixed", variable=self.mode_var,
-                        style="Card.TRadiobutton").pack(side="left", padx=(10, 0))
+                        style="Card.TRadiobutton").pack(side="left", padx=(8, 0))
         self.pick_btn = ttk.Button(prow, text="좌표 지정", style="SmallChip.TButton", cursor="hand2",
                                    command=self._pick_position)
         self.pick_btn.pack(side="right")
-        self.pos_label = ttk.Label(prow, text="", style="CardMuted.TLabel")
-        self.pos_label.pack(side="right", padx=(0, 6))
+        # 글자 수가 바뀌어도 줄 너비가 변하지 않도록 고정 폭
+        self.pos_label = ttk.Label(prow, text="", style="CardMuted.TLabel", width=12, anchor="e")
+        self.pos_label.pack(side="right", padx=(0, 4))
 
         # 3) 세부 옵션
         row_label("옵션", 2)
@@ -112,7 +113,7 @@ class AutoClickPanel:
                 ("보정", self.adjust_var, -500, 500, 10, 5, "ms"),
                 ("횟수", self.count_var, 1, 50, 1, 3, "회"),
                 ("간격", self.interval_var, 10, 2000, 10, 5, "ms"))):
-            ttk.Label(orow, text=label, style="CardMuted.TLabel").pack(side="left", padx=(0 if i == 0 else 12, 4))
+            ttk.Label(orow, text=label, style="CardMuted.TLabel").pack(side="left", padx=(0 if i == 0 else 10, 3))
             ttk.Spinbox(orow, from_=lo, to=hi, increment=step, width=w, textvariable=var, justify="right",
                         style="Card.TSpinbox", font=(MONO_FONT_NAME, 10)).pack(side="left")
             ttk.Label(orow, text=unit, style="CardMuted.TLabel").pack(side="left", padx=(3, 0))
@@ -123,13 +124,17 @@ class AutoClickPanel:
         self.start_btn = ttk.Button(run, text="자동 클릭 예약", style="Primary.TButton", cursor="hand2",
                                     command=self.toggle)
         self.start_btn.pack(side="left", fill="x", expand=True)
-        ttk.Checkbutton(run, text="창 항상 위에", variable=self.topmost_var, style="Card.TCheckbutton",
+        ttk.Checkbutton(run, text="최상단에 창 고정", variable=self.topmost_var, style="Card.TCheckbutton",
+                        takefocus=False,
                         command=lambda: self.root.attributes("-topmost", self.topmost_var.get()))\
             .pack(side="left", padx=(12, 0))
 
         self.status = ttk.Label(card, style="CardMuted.TLabel",
-                                text="예약 후 <수강신청·예약> 버튼 위에 마우스를 올려두세요. Esc로 예약을 취소할 수 있습니다.")
-        self.status.pack(anchor="w", pady=(8, 0))
+                                text="예약 후 누를 버튼 위에 마우스를 올려두세요. (Esc: 취소)")
+        # 문구 길이가 창 너비를 바꾸지 않도록: 너비 요구를 최소로 두고 카드 폭에 맞춰 줄바꿈
+        self.status.config(width=1)
+        self.status.pack(fill="x", pady=(8, 0))
+        self.status.bind("<Configure>", lambda e: self.status.config(wraplength=max(e.width, 50)))
 
     # ------------------------------------------------------------- 시각 도우미
     def _server_now(self):

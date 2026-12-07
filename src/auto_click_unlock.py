@@ -23,6 +23,8 @@ class AutoClickUnlock:
         elif self.panel.outer.winfo_ismapped():
             self.panel.cancel()
             self.panel.outer.pack_forget()
+            # 내용물이 없어진 프레임은 크기를 유지하므로 높이를 다시 계산하게 함
+            self.app.ui.extra_slot.config(height=1)
         else:
             self.panel.outer.pack(fill="x", pady=(12, 0))
         return True
