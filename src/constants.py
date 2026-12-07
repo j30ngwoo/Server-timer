@@ -3,15 +3,8 @@ import platform
 # 동기화 시도 횟수
 SYNC_ATTEMPTS = 20
 
-# 최소/최대 딜레이 값 (초)
-MIN_DELAY = 0.001
-MAX_DELAY = 0.1
-
-# 검증 시 사용할 최대 요구 오차 (초)
-VALIDATION_THRESHOLD = 0.1
-
-# 검증 횟수
-VALIDATION_ATTEMPTS = 1
+# 동기화 후 오차를 다시 측정하는 간격 (초)
+MONITOR_INTERVAL = 15
 
 # UI (한글이 들어가므로 한글 글꼴 사용)
 if platform.system() == "Windows":

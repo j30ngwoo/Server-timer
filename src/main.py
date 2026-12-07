@@ -9,7 +9,8 @@ import requests
 import urllib3
 
 from constants import servers, FONT_NAME
-from app_sync import synchronize_and_verify, get_server_time
+from app_sync import get_server_time
+from robust_sync import OffsetEstimator, probe
 from ui import initialize_main_window, build_ui, COLORS, TIME_PLACEHOLDER, DATE_PLACEHOLDER
 import auto_click_unlock
 
@@ -75,6 +76,11 @@ class ServerTimerApp:
         self.selected_url = None
         self.tick_id = None
         self.syncing = False
+        # 동기화 후 주기 재측정 상태
+        self.monitor_gen = 0        # 바뀌면 이전 재측정 스레드가 멈춤
+        self.sync_result = None     # OffsetEstimator.result()
+        self.last_measured = None
+        self.status_id = None
         # 서버 시간 테스트용 연결 (매번 새로 연결하지 않도록 재사용)
         self.test_session = requests.Session()
         self.ext = auto_click_unlock.attach(self)  # URL 입력창에 코드를 넣으면 자동 클릭이 열림
@@ -147,22 +153,15 @@ class ServerTimerApp:
         ui = self.ui
         try:
             attempts = int(ui.requests_entry.get())
-            min_delay = float(ui.min_delay_entry.get())
-            max_delay = float(ui.max_delay_entry.get())
-            validation_attempts = int(ui.validation_attempts_entry.get())
-            threshold = float(ui.threshold_entry.get())
+            interval = float(ui.monitor_entry.get())
         except ValueError:
             raise ValueError("설정값은 숫자여야 함.")
 
-        if attempts <= 1:
-            raise ValueError("요청 횟수는 1보다 커야 함.")
-        if min_delay > max_delay:
-            raise ValueError("최소 딜레이가 최대 딜레이보다 클 수 없음.")
-        if validation_attempts <= 0:
-            raise ValueError("검증 횟수는 0보다 커야 함.")
-        if not (0 < threshold < 1):
-            raise ValueError("검증할 최대 오차는 0 초과 1 미만이어야 함.")
-        return attempts, min_delay, max_delay, threshold, validation_attempts
+        if attempts < 5:
+            raise ValueError("요청 횟수는 5회 이상이어야 함.")
+        if interval < 5:
+            raise ValueError("재측정 간격은 5초 이상이어야 함.")
+        return attempts, interval
 
     def start_sync(self):
         if self.syncing:
@@ -182,6 +181,9 @@ class ServerTimerApp:
             return
 
         self.stop_ticking()
+        self.monitor_gen += 1   # 이전 서버 재측정 중지
+        self.sync_result = None
+        self.ui.set_warnings([])
         self.syncing = True
         self.ui.set_controls_enabled(False)
         if self.ext:
@@ -192,8 +194,8 @@ class ServerTimerApp:
         threading.Thread(target=self._sync_worker, args=(self.selected_url, settings), daemon=True).start()
 
     def _sync_worker(self, url, settings):
-        attempts, min_delay, max_delay, threshold, validation_attempts = settings
-        offset, error = None, None
+        attempts, interval = settings
+        error = None
         try:
             if not is_valid_url(url):
                 error = "유효하지 않은 URL."
@@ -206,17 +208,62 @@ class ServerTimerApp:
                 print(f"[DEBUG] 전체 URL 대신 도메인만 사용 가능: {domain}")
                 url = domain
 
-            offset = synchronize_and_verify(
-                url, attempts, min_delay, max_delay, threshold, validation_attempts,
-                update_label=self.report_from_worker,
-            )
+            # 실제 요청과 같은 조건이 되도록 연결을 재사용 (매번 새로 연결하면 그만큼 오프셋이 커져 일찍 도착함)
+            session = requests.Session()
+            probe(session, url)  # 연결 준비 (측정에 넣지 않음)
+            est = OffsetEstimator()
+            i = 0
+            # 이상한 응답이 보이면 집중 측정이 끝날 때까지 최대 15회 더 측정
+            while i < attempts or (est.burst > 0 and i < attempts + 15):
+                t0, t1, S, blocked = probe(session, url, est.plan_send(time.time()))
+                est.add(t0, t1, S, blocked)
+                i += 1
+                self.report_from_worker(f"동기화 중... {min(i, attempts)}/{attempts}",
+                                        progress=(min(i, attempts), attempts))
+            res = est.result()
+            if res["offset"] is None:
+                error = "동기화가 불가능한 서버입니다."
+                return
+            gen = self.monitor_gen
+            self.post(self._apply_result, gen, res)
+            threading.Thread(target=self._monitor_worker, args=(gen, session, url, est, interval),
+                             daemon=True).start()
         except Exception as e:
             print(f"[DEBUG] 동기화 중 오류: {e}")
             error = "예상치 못한 오류 발생"
         finally:
-            self.post(self._sync_finished, offset, error)
+            self.post(self._sync_finished, error)
 
-    def _sync_finished(self, offset, error):
+    def _monitor_worker(self, gen, session, url, est, interval):
+        """동기화 후 주기적으로 다시 측정해 오프셋을 갱신 (서버 시계 흐름·변경 감지)"""
+        last = time.time()
+        while gen == self.monitor_gen:
+            if est.burst == 0 and time.time() - last < interval:
+                time.sleep(0.2)
+                continue
+            if self.ext and self.ext.quiet_period():
+                time.sleep(0.5)  # 예약한 클릭 직전에는 요청을 보내지 않음
+                continue
+            t0, t1, S, blocked = probe(session, url, est.plan_send(time.time()))
+            last = time.time()
+            if gen != self.monitor_gen:
+                break
+            est.add(t0, t1, S, blocked)
+            res = est.result()
+            if res["offset"] is not None:
+                self.post(self._apply_result, gen, res)
+
+    def _apply_result(self, gen, res):
+        if gen != self.monitor_gen:
+            return
+        self.time_offset = res["offset"]
+        self.sync_result = res
+        self.last_measured = time.time()
+        self.ui.set_warnings(res["flags"], res["level"])
+        if not self.syncing:
+            self.refresh_status()
+
+    def _sync_finished(self, error):
         self.syncing = False
         self.ui.set_controls_enabled(True)
         if self.ext:
@@ -225,15 +272,29 @@ class ServerTimerApp:
         if error:
             self.set_status(error, "red")
             return
-        if offset is None:
-            return  # 실패 메시지는 app_sync 가 이미 표시함
+        if self.sync_result is None:
+            return
 
-        self.time_offset = offset
         self.ui.progress.config(maximum=1, value=1)
-        self.set_status(f"동기화 완료 (오차 {offset:+.3f}s)", "green")
-        self.ui.time_label.config(fg=COLORS["ok"])
         self.ui.date_label.config(fg=COLORS["panel_sub"])
+        self.refresh_status()
         self.tick()
+
+    def refresh_status(self):
+        """'동기화 완료 · 오차 ±6ms · 3초 전 재측정' 을 1초마다 갱신"""
+        if self.status_id is not None:
+            self.root.after_cancel(self.status_id)
+            self.status_id = None
+        res = self.sync_result
+        if res is None or self.syncing:
+            return
+        color = {"ok": "green", "warn": "orange", "bad": "red"}[res["level"]]
+        ago = int(time.time() - self.last_measured)
+        text = f"동기화 완료 · 오차 ±{res['err_ms']:.0f}ms"
+        text += " · 방금 재측정" if ago < 2 else f" · {ago}초 전 재측정"
+        self.set_status(text, color)
+        self.ui.time_label.config(fg=STATUS_COLORS[color])
+        self.status_id = self.root.after(1000, self.refresh_status)
 
     # ---------- 타이머 표시 ----------
     def tick(self):
@@ -245,6 +306,9 @@ class ServerTimerApp:
         self.tick_id = self.root.after(4, self.tick)
 
     def stop_ticking(self):
+        if self.status_id is not None:
+            self.root.after_cancel(self.status_id)
+            self.status_id = None
         if self.tick_id is not None:
             self.root.after_cancel(self.tick_id)
             self.tick_id = None

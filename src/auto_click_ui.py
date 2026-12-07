@@ -237,6 +237,12 @@ class AutoClickPanel:
             self._finish(reason, C["muted"])
 
     def _run(self, offset, pos, count, interval):
+        # 클릭 10초 전까지는 주기 재측정으로 갱신되는 오프셋을 따라가고, 그 뒤로는 고정
+        while not self.cancel_event.is_set():
+            offset = self.get_offset() or offset
+            if self.target_server - (time.time() + offset) <= 10:
+                break
+            time.sleep(0.2)
         local_target = self.target_server - offset
         if not clicker.wait_until(local_target, self.cancel_event):
             return

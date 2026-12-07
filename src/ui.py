@@ -5,10 +5,7 @@ from types import SimpleNamespace
 
 from constants import (
     SYNC_ATTEMPTS,
-    MAX_DELAY,
-    MIN_DELAY,
-    VALIDATION_ATTEMPTS,
-    VALIDATION_THRESHOLD,
+    MONITOR_INTERVAL,
     FONT_NAME,
     MONO_FONT_NAME,
 )
@@ -205,10 +202,7 @@ def _build_settings_card(parent):
     body = ttk.Frame(card, style="Card.TFrame")
     fields = [
         ("동기화당 요청 횟수", SYNC_ATTEMPTS, "회"),
-        ("요청 간 최소 딜레이", MIN_DELAY, "초"),
-        ("요청 간 최대 딜레이", MAX_DELAY, "초"),
-        ("검증 횟수", VALIDATION_ATTEMPTS, "회"),
-        ("검증할 최대 오차", VALIDATION_THRESHOLD, "초"),
+        ("오차 재측정 간격", MONITOR_INTERVAL, "초"),
     ]
     entries = []
     for r, (label, default, unit) in enumerate(fields):
@@ -261,7 +255,13 @@ def _build_timer_panel(parent):
                                maximum=1, value=0)
     progress.pack(fill="x", pady=(10, 0))
 
-    return status_label, date_label, time_label, progress
+    # 서버 특징 경고 (시계 여러 대, 시계 흐름 등). 비어 있으면 숨김
+    # width=1 + 줄바꿈 폭을 패널 폭에 맞춰서, 긴 문장이 창 폭을 넓히지 않게 함
+    warn_label = tk.Label(inner, text="", bg=C["panel"], fg=C["warn"], font=_font(9),
+                          anchor="w", justify="left", width=1)
+    inner.bind("<Configure>", lambda e: warn_label.config(wraplength=max(e.width - 4, 100)), add="+")
+
+    return status_label, date_label, time_label, progress, warn_label
 
 
 def _build_test_card(parent, on_test):
@@ -299,14 +299,13 @@ def build_ui(root, servers, on_select_server, on_apply_url, on_start_sync, on_te
     _build_header(container)
     url_label, chips, url_entry, apply_button = _build_server_card(
         container, servers, on_select_server, on_apply_url)
-    (requests_entry, min_delay_entry, max_delay_entry,
-     validation_attempts_entry, threshold_entry) = _build_settings_card(container)
+    requests_entry, monitor_entry = _build_settings_card(container)
 
     start_button = ttk.Button(container, text="서버 시간 동기화 시작", style="Primary.TButton",
                               cursor="hand2", command=on_start_sync)
     start_button.pack(fill="x", pady=(12, 0))
 
-    status_label, date_label, time_label, progress = _build_timer_panel(container)
+    status_label, date_label, time_label, progress, warn_label = _build_timer_panel(container)
     extra_slot = ttk.Frame(container)  # 추가 카드를 붙일 빈 자리
     extra_slot.pack(fill="x")
     test_button, test_result_label = _build_test_card(container, on_test)
@@ -318,10 +317,7 @@ def build_ui(root, servers, on_select_server, on_apply_url, on_start_sync, on_te
         url_entry=url_entry,
         apply_button=apply_button,
         requests_entry=requests_entry,
-        min_delay_entry=min_delay_entry,
-        max_delay_entry=max_delay_entry,
-        validation_attempts_entry=validation_attempts_entry,
-        threshold_entry=threshold_entry,
+        monitor_entry=monitor_entry,
         start_button=start_button,
         status_label=status_label,
         date_label=date_label,
@@ -339,11 +335,21 @@ def build_ui(root, servers, on_select_server, on_apply_url, on_start_sync, on_te
     def set_controls_enabled(enabled):
         state = ["!disabled"] if enabled else ["disabled"]
         widgets = [*chips.values(), url_entry, apply_button, start_button, test_button,
-                   requests_entry, min_delay_entry, max_delay_entry,
-                   validation_attempts_entry, threshold_entry]
+                   requests_entry, monitor_entry]
         for w in widgets:
             w.state(state)
 
+    def set_warnings(flags, level="warn"):
+        text = "\n".join(f"⚠ {f}" for f in flags)
+        if text == warn_label.cget("text"):
+            return  # 같은 내용이면 다시 그리지 않음 (창 크기 깜빡임 방지)
+        warn_label.config(text=text, fg=C["err"] if level == "bad" else C["warn"])
+        if text and not warn_label.winfo_ismapped():
+            warn_label.pack(fill="x", pady=(8, 0))
+        elif not text and warn_label.winfo_ismapped():
+            warn_label.pack_forget()
+
     ui.highlight_chip = highlight_chip
     ui.set_controls_enabled = set_controls_enabled
+    ui.set_warnings = set_warnings
     return ui
