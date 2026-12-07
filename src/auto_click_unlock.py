@@ -34,7 +34,7 @@ class AutoClickUnlock:
     def on_sync_start(self):
         if self.panel:
             # 다시 동기화하면 오프셋이 바뀌므로 진행 중인 예약은 취소
-            self.panel.cancel("다시 동기화하여 자동 클릭 예약을 취소했습니다.")
+            self.panel.cancel("재동기화로 예약 취소")
             self.panel.set_enabled(False)
 
     def quiet_period(self):

@@ -196,7 +196,7 @@ class OffsetEstimator:
         """dict(offset: 일찍 도착하지 않는 오프셋(초), err_ms, level: ok/warn/bad, flags: [경고 문구])"""
         cl = self.clocks()
         if not cl:
-            return dict(offset=None, err_ms=None, level="bad", flags=["시각 정보를 주는 응답이 없습니다"], clocks=0)
+            return dict(offset=None, err_ms=None, level="bad", flags=["서버 시간 정보 없음"], clocks=0)
         flags = []
         level = "ok"
 
@@ -212,37 +212,47 @@ class OffsetEstimator:
         safe = min(c[0] for c in cl)   # 일찍 도착 방지: 가장 늦은 시계의 하한
 
         if self.blocked / self.total > 0.2:
-            warn("봇 차단 페이지가 응답했습니다. 실제 서버가 아닌 차단 장비의 시계일 수 있습니다", "bad")
+            warn("접속 차단 페이지 응답 · 실제 서버 시간과 다를 수 있음", "bad")
         if len(cl) > 1:
-            spread = max(abs((c[0] + c[1]) / 2 - mid) for c in cl[1:]) * 1000
-            warn(f"서버 시계가 {len(cl)}개로 갈라져 응답합니다 (최대 {spread:.0f}ms 차이). "
-                 f"일찍 도착하지 않도록 가장 늦은 시계에 맞춥니다", "bad" if spread > 50 else "warn")
+            spread = max(abs((c[0] + c[1]) / 2 - mid) for c in cl[1:])
+            warn(f"서버별 시간 불일치 (최대 {spread:.2f}초) · 가장 늦은 시간 기준",
+                 "bad" if spread > 0.05 else "warn")
         elif self.inconsistent >= 2 and not self.steps:
-            warn(f"주 시계와 맞지 않는 응답이 {self.inconsistent}번 있었습니다 (다른 시계가 섞여 있을 수 있음)")
+            warn(f"서버별 시간 불일치 가능성 ({self.inconsistent}회 감지)")
         if self.stale / self.total > 0.2:
-            warn("서버 응답 시각이 갱신되지 않습니다 (캐시된 응답 의심)", "bad")
+            warn("서버 시간 갱신 안 됨 · 정확도 낮음", "bad")
         if self.no_date / self.total > 0.2:
-            warn(f"응답의 {self.no_date / self.total:.0%}에 시각 정보(Date)가 없습니다")
+            warn(f"시간 정보 없는 응답 {self.no_date / self.total:.0%}")
         if self.slow / self.total > 0.2:
-            warn(f"응답의 {self.slow / self.total:.0%}가 1초 넘게 걸립니다", "bad")
+            warn(f"1초 이상 지연 응답 {self.slow / self.total:.0%}", "bad")
         if len(self.rtts) >= 10:
             med = st.median(self.rtts)
             p90 = sorted(self.rtts)[int(len(self.rtts) * 0.9)]
             if p90 > max(3 * med, med + 0.1):
-                warn(f"응답 지연이 불안정합니다 (보통 {med * 1000:.0f}ms, 느릴 때 {p90 * 1000:.0f}ms)")
+                warn(f"응답 속도 불안정 ({med:.2f}~{p90:.2f}초)")
         if width > 100:
-            warn(f"오차 범위가 큽니다 (±{width / 2:.0f}ms)")
+            warn(f"오차 큼 ({width / 2:.0f}ms)")
         if self.rate:
-            warn(f"서버 시계가 1시간에 {self.rate * 3600 * 1000:+.0f}ms씩 흘러가고 있습니다 (자동 보정 중)")
+            warn(f"서버 시간 변화 (시간당 {self.rate * 3600:+.2f}초) · 변화량 반영")
         if self.steps:
-            warn(f"측정 중 서버 시계가 {self.steps[-1]:+d}ms 바뀌어 다시 맞췄습니다")
+            warn(f"서버 시간 {abs(self.steps[-1]) / 1000:.2f}초 변경 · 변경된 시간 기준")
         if abs(mid) > 60:
             h = abs(mid) / 3600
             if round(h) >= 1 and abs(h - round(h)) < 0.01:
-                warn(f"서버 시계가 정확히 {round(h)}시간 차이납니다 (시간대 표기 오류 의심)", "bad")
+                warn(f"서버 시간 {round(h)}시간 차이 · 서버 설정 오류 가능성", "bad")
             else:
-                warn(f"서버 시계가 PC와 {mid:+.0f}초 차이납니다")
+                warn(f"서버 시간 PC 대비 {_fmt_gap(mid)}")
         return dict(offset=safe, err_ms=width / 2, level=level, flags=flags, clocks=len(cl))
+
+
+def _fmt_gap(sec):
+    """-300 → '−5분', 150 → '+2분 30초'"""
+    sign = "+" if sec >= 0 else "−"
+    m, s = divmod(round(abs(sec)), 60)
+    if m >= 60:
+        h, m = divmod(m, 60)
+        return f"{sign}{h}시간 {m}분" if m else f"{sign}{h}시간"
+    return f"{sign}{m}분 {s}초" if s else f"{sign}{m}분"
 
 
 def wait_until(t):

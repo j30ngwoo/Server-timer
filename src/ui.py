@@ -202,7 +202,7 @@ def _build_settings_card(parent):
     body = ttk.Frame(card, style="Card.TFrame")
     fields = [
         ("동기화당 요청 횟수", SYNC_ATTEMPTS, "회"),
-        ("오차 재측정 간격", MONITOR_INTERVAL, "초"),
+        ("서버 시간 확인 간격", MONITOR_INTERVAL, "초"),
     ]
     entries = []
     for r, (label, default, unit) in enumerate(fields):

@@ -160,7 +160,7 @@ class ServerTimerApp:
         if attempts < 5:
             raise ValueError("요청 횟수는 5회 이상이어야 함.")
         if interval < 5:
-            raise ValueError("재측정 간격은 5초 이상이어야 함.")
+            raise ValueError("서버 시간 확인 간격은 5초 이상이어야 함.")
         return attempts, interval
 
     def start_sync(self):
@@ -281,7 +281,7 @@ class ServerTimerApp:
         self.tick()
 
     def refresh_status(self):
-        """'동기화 완료 · 오차 ±6ms · 3초 전 재측정' 을 1초마다 갱신"""
+        """'동기화 완료 · 오차 6ms 이내 · 마지막 확인 3초 전' 을 1초마다 갱신"""
         if self.status_id is not None:
             self.root.after_cancel(self.status_id)
             self.status_id = None
@@ -290,8 +290,7 @@ class ServerTimerApp:
             return
         color = {"ok": "green", "warn": "orange", "bad": "red"}[res["level"]]
         ago = int(time.time() - self.last_measured)
-        text = f"동기화 완료 · 오차 ±{res['err_ms']:.0f}ms"
-        text += " · 방금 재측정" if ago < 2 else f" · {ago}초 전 재측정"
+        text = f"동기화 완료 · 오차 {max(res['err_ms'], 1):.0f}ms 이내 · 마지막 확인 {ago}초 전"
         self.set_status(text, color)
         self.ui.time_label.config(fg=STATUS_COLORS[color])
         self.status_id = self.root.after(1000, self.refresh_status)
